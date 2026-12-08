@@ -51,6 +51,6 @@ Open the Vite URL shown in the terminal (normally `http://localhost:5173`). The 
 
 ## Current status
 
-The backend provides authentication, public venue, reservation, menu, event, and venue settings endpoints. The management interface currently uses local demo state and is not yet connected to those endpoints. The public page is a preview and does not submit reservations.
+The sign-in and registration screens use the backend session API. The management interface still uses local demo state and is not yet connected to the reservation, menu, event, or venue settings endpoints. The public page is a preview and does not submit reservations.
 
 The local SQLite database is intentionally not included. It is created from the checked-in Prisma migration.

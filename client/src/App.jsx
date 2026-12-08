@@ -1,8 +1,18 @@
-import { useState } from 'react'
-import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import {
+  BrowserRouter,
+  Navigate,
+  Routes,
+  Route,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom'
 import TopBar from './components/TopBar'
 import Sidebar from './components/Sidebar'
+import { api } from './api'
 import { initialReservations, initialMenu, initialEvents } from './data/initialData'
+import Login from './pages/Login'
+import Register from './pages/Register'
 import Dashboard from './pages/management/Dashboard'
 import ReservationsPage from './pages/management/Reservations'
 import MenuPage from './pages/management/Menu'
@@ -21,8 +31,134 @@ function AppShell() {
   const [events, setEvents] = useState(initialEvents)
   const [accent, setAccent] = useState('#a52a32')
   const [background, setBackground] = useState('#101112')
+  const [user, setUser] = useState(null)
+  const [bar, setBar] = useState(null)
+  const [authStatus, setAuthStatus] = useState('loading')
+  const [authError, setAuthError] = useState('')
+  const [logoutError, setLogoutError] = useState('')
+  const [logoutPending, setLogoutPending] = useState(false)
 
   const path = location.pathname
+
+  const applySession = useCallback((session) => {
+    setUser(session.user)
+    setBar(session.bar)
+    setAuthStatus('authenticated')
+    setAuthError('')
+  }, [])
+
+  const handleSessionError = useCallback((error) => {
+    setUser(null)
+    setBar(null)
+
+    if (error.status === 401) {
+      setAuthStatus('unauthenticated')
+      return
+    }
+
+    setAuthError(error.message)
+    setAuthStatus('error')
+  }, [])
+
+  const checkSession = useCallback(async () => {
+    setAuthStatus('loading')
+    setAuthError('')
+
+    try {
+      applySession(await api.get('/auth/me'))
+    } catch (error) {
+      handleSessionError(error)
+    }
+  }, [applySession, handleSessionError])
+
+  useEffect(() => {
+    let active = true
+
+    api.get('/auth/me')
+      .then((session) => {
+        if (active) applySession(session)
+      })
+      .catch((error) => {
+        if (active) handleSessionError(error)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [applySession, handleSessionError])
+
+  async function signIn(credentials) {
+    const session = await api.post('/auth/login', credentials)
+    setUser(session.user)
+    setBar(session.bar)
+    setAuthStatus('authenticated')
+    setAuthError('')
+    navigate(location.state?.from?.pathname || '/dashboard', { replace: true })
+  }
+
+  async function signUp(details) {
+    const session = await api.post('/auth/register', details)
+    setUser(session.user)
+    setBar(session.bar)
+    setAuthStatus('authenticated')
+    setAuthError('')
+    navigate('/dashboard', { replace: true })
+  }
+
+  async function signOut() {
+    if (logoutPending) return
+
+    setLogoutPending(true)
+    setLogoutError('')
+
+    try {
+      await api.post('/auth/logout', {})
+      setUser(null)
+      setBar(null)
+      setAuthStatus('unauthenticated')
+      navigate('/login', { replace: true })
+    } catch (error) {
+      setLogoutError(error.message)
+    } finally {
+      setLogoutPending(false)
+    }
+  }
+
+  if (authStatus === 'loading') {
+    return (
+      <main className="auth-screen">
+        <p className="auth-loading" role="status">Checking your session...</p>
+      </main>
+    )
+  }
+
+  if (!user) {
+    if (path === '/register') {
+      return (
+        <Register
+          onSubmit={signUp}
+          serverError={authStatus === 'error' ? authError : ''}
+          onRetry={checkSession}
+        />
+      )
+    }
+
+    if (path !== '/login') {
+      return <Navigate to="/login" replace state={{ from: location }} />
+    }
+
+    return (
+      <Login
+        onSubmit={signIn}
+        serverError={authStatus === 'error' ? authError : ''}
+        onRetry={checkSession}
+      />
+    )
+  }
+
+  if (path === '/login' || path === '/register') {
+    return <Navigate to="/dashboard" replace />
+  }
 
   if (path === '/preview') {
     return (
@@ -38,10 +174,15 @@ function AppShell() {
 
   return (
     <div className="app-shell">
-      <TopBar />
+      <TopBar
+        user={user}
+        onLogout={signOut}
+        logoutPending={logoutPending}
+        logoutError={logoutError}
+      />
 
       <div className="app-body">
-        <Sidebar currentPath={path} navigate={navigate} />
+        <Sidebar currentPath={path} navigate={navigate} barName={bar?.name} />
 
         <main className="workspace">
           <div className="workspace-topline">
@@ -58,6 +199,7 @@ function AppShell() {
                     reservations={reservations}
                     menu={menu}
                     events={events}
+                    userName={user.name}
                     navigate={navigate}
                   />
                 }
@@ -70,6 +212,7 @@ function AppShell() {
                     reservations={reservations}
                     menu={menu}
                     events={events}
+                    userName={user.name}
                     navigate={navigate}
                   />
                 }

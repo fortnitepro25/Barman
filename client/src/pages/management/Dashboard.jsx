@@ -5,7 +5,7 @@ import StatusBadge from '../../components/StatusBadge'
 import SectionTitle from '../../components/SectionTitle'
 import MetricIcon from '../../components/MetricIcon'
 
-export default function Dashboard({ reservations, menu, events, navigate }) {
+export default function Dashboard({ reservations, menu, events, userName, navigate }) {
   const pending = reservations.filter(
     (item) => item.status === 'PENDING',
   ).length
@@ -40,7 +40,7 @@ export default function Dashboard({ reservations, menu, events, navigate }) {
 
         <div>
           <div className="eyebrow">THURSDAY / 29 OCTOBER 2026</div>
-          <h2>Good afternoon, Administrator.</h2>
+          <h2>Good afternoon, {userName}.</h2>
           <p>Your venue overview is ready.</p>
         </div>
 

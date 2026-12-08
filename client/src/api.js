@@ -11,7 +11,9 @@ async function request(path, options = {}) {
   const data = await response.json().catch(() => ({}))
 
   if (!response.ok) {
-    throw new Error(data.error || 'Something went wrong')
+    const error = new Error(data.error || 'Something went wrong')
+    error.status = response.status
+    throw error
   }
 
   return data

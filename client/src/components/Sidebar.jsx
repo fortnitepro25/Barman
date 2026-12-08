@@ -34,15 +34,15 @@ const navigation = [
   },
 ]
 
-export default function Sidebar({ currentPath, navigate }) {
+export default function Sidebar({ currentPath, navigate, barName }) {
   return (
     <aside className="sidebar">
       <div className="venue-card">
-        <div className="venue-avatar">V</div>
+        <div className="venue-avatar">{barName?.charAt(0).toUpperCase() || 'B'}</div>
 
         <div className="venue-info">
           <span className="eyebrow">CURRENT VENUE</span>
-          <strong>VELVET ROOM</strong>
+          <strong>{barName || 'YOUR VENUE'}</strong>
           <span className="venue-status">
             <span className="online-indicator" />
             Workspace active

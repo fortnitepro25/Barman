@@ -2400,3 +2400,131 @@ button:disabled {
     gap: 8px;
   }
 }
+
+.auth-screen {
+  display: grid;
+  min-height: 100vh;
+  align-content: center;
+  justify-items: center;
+  gap: 22px;
+  padding: 28px 18px;
+  background:
+    radial-gradient(ellipse at 50% 0%, #191a1c 0%, transparent 58%),
+    var(--bg-main);
+}
+
+.auth-card {
+  width: min(100%, 460px);
+  padding: clamp(24px, 6vw, 42px);
+  background: linear-gradient(145deg, #191b1d, #121416);
+  border: 1px solid #383d41;
+  box-shadow: 0 24px 70px #0008;
+}
+
+.auth-brand {
+  margin-bottom: 34px;
+}
+
+.auth-card > .eyebrow {
+  margin-bottom: 9px;
+  color: #a7adb2;
+}
+
+.auth-card h1 {
+  margin: 0;
+  color: var(--text-bright);
+  font-family: var(--display);
+  font-size: 38px;
+  line-height: 1;
+}
+
+.auth-description {
+  margin: 10px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.auth-form {
+  display: grid;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.auth-submit {
+  width: 100%;
+  min-height: 42px;
+  margin-top: 3px;
+}
+
+.auth-alert {
+  display: grid;
+  gap: 9px;
+  margin-top: 20px;
+  padding: 12px;
+  background: #dc747411;
+  border: 1px solid #dc747455;
+  color: #edaaaa;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.auth-alert .text-button {
+  justify-self: start;
+  color: #f0c1c1;
+}
+
+.auth-note,
+.auth-switch {
+  margin: 18px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.auth-switch a {
+  color: #e39a9e;
+  font-weight: 600;
+}
+
+.auth-switch a:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+
+.auth-footer {
+  margin: 0;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.6px;
+  text-align: center;
+}
+
+.auth-loading {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.logout-button {
+  min-height: 32px;
+  padding: 0 9px;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.3px;
+}
+
+.logout-error {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 24px;
+  z-index: 30;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 10px 12px;
+  background: #211719;
+  border: 1px solid #dc747455;
+  color: #edaaaa;
+  font-size: 11px;
+  line-height: 1.5;
+}
