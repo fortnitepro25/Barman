@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "dev": "node --watch src/app.js"
   },
   "keywords": [],
@@ -12,10 +12,8 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "@prisma/adapter-better-sqlite3": "^7.10.1",
     "@prisma/client": "^6.19.3",
     "bcryptjs": "^3.0.3",
-    "better-sqlite3": "^13.0.3",
     "connect-sqlite3": "^0.9.18",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",

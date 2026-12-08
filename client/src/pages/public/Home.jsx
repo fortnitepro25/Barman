@@ -1,5 +1,4 @@
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
-import SectionTitle from '../../components/SectionTitle'
 import { formatPrice } from '../../utils/formatPrice'
 
 export default function PublicPreview({ menu, events, accent, background, navigate }) {
