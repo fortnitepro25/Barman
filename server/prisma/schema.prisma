@@ -30,6 +30,7 @@ model Bar {
   reservations    Reservation[]
   menuItems       MenuItem[]
   events          Event[]
+  floorTables     FloorTable[]
   createdAt       DateTime      @default(now())
 }
 
@@ -74,4 +75,17 @@ model Event {
   createdAt   DateTime @default(now())
 
   @@index([barId, startsAt])
+}
+
+model FloorTable {
+  id        Int      @id @default(autoincrement())
+  barId     Int
+  bar       Bar      @relation(fields: [barId], references: [id], onDelete: Cascade)
+  name      String
+  seats     Int
+  status    String   @default("AVAILABLE")
+  createdAt DateTime @default(now())
+
+  @@unique([barId, name])
+  @@index([barId, status])
 }

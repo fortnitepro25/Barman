@@ -2,25 +2,64 @@
 const express = require("express");
 const cors = require("cors");
 const session = require("express-session");
+const SQLiteStore = require("connect-sqlite3")(session);
 const bcrypt = require("bcryptjs");
+const path = require("node:path");
 require("dotenv").config();
 
 const prisma = require("./db");
+const {
+  isObject,
+  normalizedEmail,
+  optionalString,
+  positiveId,
+  trimmedString,
+  validDate,
+  validHttpUrl,
+} = require("./validation");
 
 const app = express();
 
-app.set("trust proxy", 1);
+const sessionSecret = process.env.SESSION_SECRET;
+
+if (!sessionSecret || sessionSecret.length < 32) {
+  throw new Error("SESSION_SECRET must be set to at least 32 characters.");
+}
+
+app.set("trust proxy", process.env.TRUST_PROXY === "true" ? 1 : false);
+
+const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 app.use(cors({
-  origin: process.env.CLIENT_URL || "http://localhost:5173",
+  origin(origin, callback) {
+    callback(null, !origin || allowedOrigins.includes(origin));
+  },
   credentials: true,
 }));
 
 app.use(express.json({ limit: "1mb" }));
 
+app.use((req, res, next) => {
+  if (["POST", "PUT", "PATCH"].includes(req.method) && !isObject(req.body)) {
+    return res.status(400).json({ error: "Request body must be a JSON object." });
+  }
+
+  next();
+});
+
+const sessionStore = new SQLiteStore({
+  db: process.env.SESSION_DB || "sessions.db",
+  dir: path.resolve(__dirname, ".."),
+  concurrentDb: true,
+});
+
 app.use(session({
   name: "barman.sid",
-  secret: process.env.SESSION_SECRET || "change-this-local-development-secret",
+  store: sessionStore,
+  secret: sessionSecret,
   resave: false,
   saveUninitialized: false,
   cookie: {
@@ -42,19 +81,49 @@ function requireAuth(req, res, next) {
 function makeSlug(value) {
   return value
     .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 }
 
-function validDate(value) {
-  const date = new Date(value);
-  return !Number.isNaN(date.getTime());
+function publicBar(bar) {
+  return {
+    id: bar.id,
+    name: bar.name,
+    slug: bar.slug,
+    description: bar.description,
+    address: bar.address,
+    accentColor: bar.accentColor,
+    backgroundColor: bar.backgroundColor,
+    logoUrl: bar.logoUrl,
+  };
+}
+
+function establishSession(req, user, bar) {
+  return new Promise((resolve, reject) => {
+    req.session.regenerate((regenerateError) => {
+      if (regenerateError) {
+        reject(regenerateError);
+        return;
+      }
+
+      req.session.userId = user.id;
+      req.session.barId = bar.id;
+      req.session.save((saveError) => {
+        if (saveError) {
+          reject(saveError);
+          return;
+        }
+
+        resolve();
+      });
+    });
+  });
 }
 
 function handleError(res, error) {
-  console.error(error);
-
   if (error.code === "P2002") {
     return res.status(409).json({ error: "That value is already in use." });
   }
@@ -63,6 +132,7 @@ function handleError(res, error) {
     return res.status(404).json({ error: "Item not found." });
   }
 
+  console.error(error);
   return res.status(500).json({ error: "Something went wrong on the server." });
 }
 
@@ -97,17 +167,21 @@ app.post("/api/auth/register", async (req, res) => {
       return res.status(403).json({ error: "Invalid setup code." });
     }
 
-    if (!name || !email || !password || !barName) {
+    const cleanName = trimmedString(name, 100);
+    const cleanEmail = normalizedEmail(email);
+    const cleanBarName = trimmedString(barName, 120);
+
+    if (!cleanName || !cleanEmail || !cleanBarName) {
       return res.status(400).json({ error: "Please fill in every field." });
     }
 
-    if (password.length < 8) {
+    if (typeof password !== "string" || password.length < 8 || password.length > 128) {
       return res.status(400).json({
-        error: "Password must contain at least 8 characters.",
+        error: "Password must contain between 8 and 128 characters.",
       });
     }
 
-    const slug = makeSlug(barName);
+    const slug = makeSlug(cleanBarName);
 
     if (!slug) {
       return res.status(400).json({ error: "Please enter a valid bar name." });
@@ -117,12 +191,12 @@ app.post("/api/auth/register", async (req, res) => {
 
     const user = await prisma.user.create({
       data: {
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
+        name: cleanName,
+        email: cleanEmail,
         passwordHash,
         bar: {
           create: {
-            name: barName.trim(),
+            name: cleanBarName,
             slug,
           },
         },
@@ -130,8 +204,7 @@ app.post("/api/auth/register", async (req, res) => {
       include: { bar: true },
     });
 
-    req.session.userId = user.id;
-    req.session.barId = user.bar.id;
+    await establishSession(req, user, user.bar);
 
     res.status(201).json({
       user: {
@@ -139,7 +212,7 @@ app.post("/api/auth/register", async (req, res) => {
         name: user.name,
         email: user.email,
       },
-      bar: user.bar,
+      bar: publicBar(user.bar),
     });
   } catch (error) {
     handleError(res, error);
@@ -149,13 +222,14 @@ app.post("/api/auth/register", async (req, res) => {
 app.post("/api/auth/login", async (req, res) => {
   try {
     const { email, password } = req.body;
+    const cleanEmail = normalizedEmail(email);
 
-    if (!email || !password) {
+    if (!cleanEmail || typeof password !== "string" || !password || password.length > 128) {
       return res.status(400).json({ error: "Email and password are required." });
     }
 
     const user = await prisma.user.findUnique({
-      where: { email: email.trim().toLowerCase() },
+      where: { email: cleanEmail },
       include: { bar: true },
     });
 
@@ -169,8 +243,7 @@ app.post("/api/auth/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid email or password." });
     }
 
-    req.session.userId = user.id;
-    req.session.barId = user.bar.id;
+    await establishSession(req, user, user.bar);
 
     res.json({
       user: {
@@ -178,7 +251,7 @@ app.post("/api/auth/login", async (req, res) => {
         name: user.name,
         email: user.email,
       },
-      bar: user.bar,
+      bar: publicBar(user.bar),
     });
   } catch (error) {
     handleError(res, error);
@@ -193,8 +266,18 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
     });
 
     if (!user || !user.bar) {
-      req.session.destroy(() => {});
-      return res.status(401).json({ error: "Session is no longer valid." });
+      return req.session.destroy((error) => {
+        if (error) {
+          return res.status(500).json({ error: "Could not clear the invalid session." });
+        }
+
+        res.clearCookie("barman.sid", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+        });
+        return res.status(401).json({ error: "Session is no longer valid." });
+      });
     }
 
     res.json({
@@ -203,7 +286,7 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
         name: user.name,
         email: user.email,
       },
-      bar: user.bar,
+      bar: publicBar(user.bar),
     });
   } catch (error) {
     handleError(res, error);
@@ -216,7 +299,11 @@ app.post("/api/auth/logout", (req, res) => {
       return res.status(500).json({ error: "Could not log out." });
     }
 
-    res.clearCookie("barman.sid");
+    res.clearCookie("barman.sid", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+    });
     res.json({ message: "Logged out." });
   });
 });
@@ -240,7 +327,7 @@ app.get("/api/public/:slug", async (req, res) => {
           orderBy: { category: "asc" },
         },
         events: {
-          where: { published: true },
+          where: { published: true, startsAt: { gte: new Date() } },
           orderBy: { startsAt: "asc" },
         },
       },
@@ -261,18 +348,20 @@ app.get("/api/public/:slug", async (req, res) => {
 app.post("/api/public/:slug/reservations", async (req, res) => {
   try {
     const { customerName, customerEmail, reservationAt, guestCount, notes } = req.body;
+    const name = trimmedString(customerName, 100);
+    const email = normalizedEmail(customerEmail);
+    const date = validDate(reservationAt);
+    const cleanNotes = optionalString(notes, 1000);
 
-    if (!customerName || !customerEmail || !reservationAt || !guestCount) {
+    if (!name || !email || !date || !Number.isInteger(guestCount) || cleanNotes === null) {
       return res.status(400).json({ error: "Please fill in all required fields." });
     }
 
-    if (!validDate(reservationAt)) {
-      return res.status(400).json({ error: "Please choose a valid reservation date." });
+    if (date.getTime() <= Date.now()) {
+      return res.status(400).json({ error: "Reservation date must be in the future." });
     }
 
-    const guests = Number(guestCount);
-
-    if (!Number.isInteger(guests) || guests < 1 || guests > 20) {
+    if (guestCount < 1 || guestCount > 20) {
       return res.status(400).json({ error: "Guest count must be between 1 and 20." });
     }
 
@@ -287,11 +376,11 @@ app.post("/api/public/:slug/reservations", async (req, res) => {
     const reservation = await prisma.reservation.create({
       data: {
         barId: bar.id,
-        customerName: customerName.trim(),
-        customerEmail: customerEmail.trim().toLowerCase(),
-        reservationAt: new Date(reservationAt),
-        guestCount: guests,
-        notes: notes || "",
+        customerName: name,
+        customerEmail: email,
+        reservationAt: date,
+        guestCount,
+        notes: cleanNotes,
       },
     });
 
@@ -319,11 +408,52 @@ app.get("/api/reservations", requireAuth, async (req, res) => {
   }
 });
 
+app.post("/api/reservations", requireAuth, async (req, res) => {
+  try {
+    const { customerName, customerEmail, reservationAt, guestCount, notes } = req.body;
+    const name = trimmedString(customerName, 100);
+    const email = normalizedEmail(customerEmail);
+    const date = validDate(reservationAt);
+    const cleanNotes = optionalString(notes, 1000);
+
+    if (!name || !email || !date || !Number.isInteger(guestCount) || cleanNotes === null) {
+      return res.status(400).json({ error: "Please fill in all required fields." });
+    }
+
+    if (date.getTime() <= Date.now()) {
+      return res.status(400).json({ error: "Reservation date must be in the future." });
+    }
+
+    if (guestCount < 1 || guestCount > 20) {
+      return res.status(400).json({ error: "Guest count must be between 1 and 20." });
+    }
+
+    const reservation = await prisma.reservation.create({
+      data: {
+        barId: req.session.barId,
+        customerName: name,
+        customerEmail: email,
+        reservationAt: date,
+        guestCount,
+        notes: cleanNotes,
+      },
+    });
+
+    res.status(201).json({ reservation });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
 app.patch("/api/reservations/:id", requireAuth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = positiveId(req.params.id);
     const { status } = req.body;
     const allowed = ["PENDING", "CONFIRMED", "COMPLETED", "CANCELLED"];
+
+    if (!id) {
+      return res.status(400).json({ error: "Invalid reservation id." });
+    }
 
     const existing = await prisma.reservation.findFirst({
       where: { id, barId: req.session.barId },
@@ -366,19 +496,29 @@ app.get("/api/menu", requireAuth, async (req, res) => {
 app.post("/api/menu", requireAuth, async (req, res) => {
   try {
     const { name, description, priceCents, category } = req.body;
-    const price = Number(priceCents);
+    const cleanName = trimmedString(name, 100);
+    const cleanDescription = optionalString(description, 1000);
+    const cleanCategory = category === undefined
+      ? "Drinks"
+      : trimmedString(category, 60);
 
-    if (!name || !Number.isInteger(price) || price < 0) {
+    if (
+      !cleanName
+      || cleanDescription === null
+      || !cleanCategory
+      || !Number.isSafeInteger(priceCents)
+      || priceCents < 0
+    ) {
       return res.status(400).json({ error: "Name and a valid price are required." });
     }
 
     const menuItem = await prisma.menuItem.create({
       data: {
         barId: req.session.barId,
-        name: name.trim(),
-        description: description || "",
-        priceCents: price,
-        category: category || "Drinks",
+        name: cleanName,
+        description: cleanDescription,
+        priceCents,
+        category: cleanCategory,
       },
     });
 
@@ -390,7 +530,11 @@ app.post("/api/menu", requireAuth, async (req, res) => {
 
 app.patch("/api/menu/:id", requireAuth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = positiveId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: "Invalid menu item id." });
+    }
+
     const existing = await prisma.menuItem.findFirst({
       where: { id, barId: req.session.barId },
     });
@@ -400,16 +544,39 @@ app.patch("/api/menu/:id", requireAuth, async (req, res) => {
     }
 
     const data = {};
-    for (const field of ["name", "description", "category", "available"]) {
-      if (req.body[field] !== undefined) data[field] = req.body[field];
+    if (req.body.name !== undefined) {
+      data.name = trimmedString(req.body.name, 100);
+      if (!data.name) return res.status(400).json({ error: "Name cannot be empty." });
+    }
+
+    if (req.body.description !== undefined) {
+      data.description = optionalString(req.body.description, 1000);
+      if (data.description === null) {
+        return res.status(400).json({ error: "Description is too long or invalid." });
+      }
+    }
+
+    if (req.body.category !== undefined) {
+      data.category = trimmedString(req.body.category, 60);
+      if (!data.category) return res.status(400).json({ error: "Category cannot be empty." });
+    }
+
+    if (req.body.available !== undefined) {
+      if (typeof req.body.available !== "boolean") {
+        return res.status(400).json({ error: "Availability must be true or false." });
+      }
+      data.available = req.body.available;
     }
 
     if (req.body.priceCents !== undefined) {
-      const price = Number(req.body.priceCents);
-      if (!Number.isInteger(price) || price < 0) {
+      if (!Number.isSafeInteger(req.body.priceCents) || req.body.priceCents < 0) {
         return res.status(400).json({ error: "Invalid price." });
       }
-      data.priceCents = price;
+      data.priceCents = req.body.priceCents;
+    }
+
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({ error: "Provide at least one field to update." });
     }
 
     const menuItem = await prisma.menuItem.update({ where: { id }, data });
@@ -421,7 +588,11 @@ app.patch("/api/menu/:id", requireAuth, async (req, res) => {
 
 app.delete("/api/menu/:id", requireAuth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = positiveId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: "Invalid menu item id." });
+    }
+
     const existing = await prisma.menuItem.findFirst({
       where: { id, barId: req.session.barId },
     });
@@ -455,19 +626,28 @@ app.get("/api/events", requireAuth, async (req, res) => {
 app.post("/api/events", requireAuth, async (req, res) => {
   try {
     const { title, description, startsAt, imageUrl, published } = req.body;
+    const cleanTitle = trimmedString(title, 150);
+    const cleanDescription = optionalString(description, 2000);
+    const date = validDate(startsAt);
 
-    if (!title || !validDate(startsAt)) {
+    if (
+      !cleanTitle
+      || !date
+      || cleanDescription === null
+      || !validHttpUrl(imageUrl)
+      || (published !== undefined && typeof published !== "boolean")
+    ) {
       return res.status(400).json({ error: "Event title and valid date are required." });
     }
 
     const event = await prisma.event.create({
       data: {
         barId: req.session.barId,
-        title: title.trim(),
-        description: description || "",
-        startsAt: new Date(startsAt),
+        title: cleanTitle,
+        description: cleanDescription,
+        startsAt: date,
         imageUrl: imageUrl || null,
-        published: Boolean(published),
+        published: published ?? false,
       },
     });
 
@@ -479,7 +659,11 @@ app.post("/api/events", requireAuth, async (req, res) => {
 
 app.patch("/api/events/:id", requireAuth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = positiveId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: "Invalid event id." });
+    }
+
     const existing = await prisma.event.findFirst({
       where: { id, barId: req.session.barId },
     });
@@ -489,15 +673,42 @@ app.patch("/api/events/:id", requireAuth, async (req, res) => {
     }
 
     const data = {};
-    for (const field of ["title", "description", "imageUrl", "published"]) {
-      if (req.body[field] !== undefined) data[field] = req.body[field];
+    if (req.body.title !== undefined) {
+      data.title = trimmedString(req.body.title, 150);
+      if (!data.title) return res.status(400).json({ error: "Event title cannot be empty." });
+    }
+
+    if (req.body.description !== undefined) {
+      data.description = optionalString(req.body.description, 2000);
+      if (data.description === null) {
+        return res.status(400).json({ error: "Description is too long or invalid." });
+      }
+    }
+
+    if (req.body.imageUrl !== undefined) {
+      if (!validHttpUrl(req.body.imageUrl)) {
+        return res.status(400).json({ error: "Image URL must use HTTP or HTTPS." });
+      }
+      data.imageUrl = req.body.imageUrl || null;
+    }
+
+    if (req.body.published !== undefined) {
+      if (typeof req.body.published !== "boolean") {
+        return res.status(400).json({ error: "Published must be true or false." });
+      }
+      data.published = req.body.published;
     }
 
     if (req.body.startsAt !== undefined) {
-      if (!validDate(req.body.startsAt)) {
+      const date = validDate(req.body.startsAt);
+      if (!date) {
         return res.status(400).json({ error: "Invalid event date." });
       }
-      data.startsAt = new Date(req.body.startsAt);
+      data.startsAt = date;
+    }
+
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({ error: "Provide at least one field to update." });
     }
 
     const event = await prisma.event.update({ where: { id }, data });
@@ -509,7 +720,11 @@ app.patch("/api/events/:id", requireAuth, async (req, res) => {
 
 app.delete("/api/events/:id", requireAuth, async (req, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = positiveId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: "Invalid event id." });
+    }
+
     const existing = await prisma.event.findFirst({
       where: { id, barId: req.session.barId },
     });
@@ -527,23 +742,69 @@ app.delete("/api/events/:id", requireAuth, async (req, res) => {
 
 // MANAGEMENT: BAR SETTINGS
 
+app.get("/api/bar", requireAuth, async (req, res) => {
+  try {
+    const bar = await prisma.bar.findUnique({
+      where: { id: req.session.barId },
+    });
+
+    if (!bar) {
+      return res.status(404).json({ error: "Venue not found." });
+    }
+
+    res.json({ bar: publicBar(bar) });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
 app.patch("/api/bar", requireAuth, async (req, res) => {
   try {
     const data = {};
 
-    for (const field of [
-      "name",
-      "description",
-      "address",
-      "accentColor",
-      "backgroundColor",
-      "logoUrl",
-    ]) {
-      if (req.body[field] !== undefined) data[field] = req.body[field];
+    if (req.body.name !== undefined) {
+      data.name = trimmedString(req.body.name, 120);
+      if (!data.name) return res.status(400).json({ error: "Bar name cannot be empty." });
     }
 
-    if (data.name !== undefined && !data.name.trim()) {
-      return res.status(400).json({ error: "Bar name cannot be empty." });
+    if (req.body.slug !== undefined) {
+      const requestedSlug = trimmedString(req.body.slug, 120);
+      data.slug = requestedSlug ? makeSlug(requestedSlug) : "";
+      if (!data.slug) return res.status(400).json({ error: "Please enter a valid venue slug." });
+    }
+
+    if (req.body.description !== undefined) {
+      data.description = optionalString(req.body.description, 2000);
+      if (data.description === null) {
+        return res.status(400).json({ error: "Description is too long or invalid." });
+      }
+    }
+
+    if (req.body.address !== undefined) {
+      data.address = optionalString(req.body.address, 300);
+      if (data.address === null) {
+        return res.status(400).json({ error: "Address is too long or invalid." });
+      }
+    }
+
+    for (const field of ["accentColor", "backgroundColor"]) {
+      if (req.body[field] !== undefined) {
+        if (typeof req.body[field] !== "string" || !/^#[0-9a-f]{6}$/i.test(req.body[field])) {
+          return res.status(400).json({ error: `${field} must be a six-digit hex color.` });
+        }
+        data[field] = req.body[field].toLowerCase();
+      }
+    }
+
+    if (req.body.logoUrl !== undefined) {
+      if (!validHttpUrl(req.body.logoUrl)) {
+        return res.status(400).json({ error: "Logo URL must use HTTP or HTTPS." });
+      }
+      data.logoUrl = req.body.logoUrl || null;
+    }
+
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({ error: "Provide at least one field to update." });
     }
 
     const bar = await prisma.bar.update({
@@ -551,20 +812,187 @@ app.patch("/api/bar", requireAuth, async (req, res) => {
       data,
     });
 
-    res.json({ bar });
+    res.json({ bar: publicBar(bar) });
   } catch (error) {
     handleError(res, error);
   }
 });
 
+// MANAGEMENT: FLOOR PLAN
+
+const tableStatuses = ["AVAILABLE", "RESERVED", "OCCUPIED"];
+
+app.get("/api/floor-plan", requireAuth, async (req, res) => {
+  try {
+    const tables = await prisma.floorTable.findMany({
+      where: { barId: req.session.barId },
+      orderBy: { name: "asc" },
+    });
+
+    res.json({ tables });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.post("/api/floor-plan", requireAuth, async (req, res) => {
+  try {
+    const { name, seats, status = "AVAILABLE" } = req.body;
+    const cleanName = trimmedString(name, 30);
+
+    if (
+      !cleanName
+      || !Number.isInteger(seats)
+      || seats < 1
+      || seats > 30
+      || !tableStatuses.includes(status)
+    ) {
+      return res.status(400).json({ error: "Provide a table name, 1-30 seats, and a valid status." });
+    }
+
+    const table = await prisma.floorTable.create({
+      data: {
+        barId: req.session.barId,
+        name: cleanName,
+        seats,
+        status,
+      },
+    });
+
+    res.status(201).json({ table });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.patch("/api/floor-plan/:id", requireAuth, async (req, res) => {
+  try {
+    const id = positiveId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: "Invalid table id." });
+    }
+
+    const existing = await prisma.floorTable.findFirst({
+      where: { id, barId: req.session.barId },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: "Table not found." });
+    }
+
+    const data = {};
+    if (req.body.name !== undefined) {
+      data.name = trimmedString(req.body.name, 30);
+      if (!data.name) return res.status(400).json({ error: "Table name cannot be empty." });
+    }
+
+    if (req.body.seats !== undefined) {
+      if (!Number.isInteger(req.body.seats) || req.body.seats < 1 || req.body.seats > 30) {
+        return res.status(400).json({ error: "Table seats must be between 1 and 30." });
+      }
+      data.seats = req.body.seats;
+    }
+
+    if (req.body.status !== undefined) {
+      if (!tableStatuses.includes(req.body.status)) {
+        return res.status(400).json({ error: "Invalid table status." });
+      }
+      data.status = req.body.status;
+    }
+
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({ error: "Provide at least one field to update." });
+    }
+
+    const table = await prisma.floorTable.update({ where: { id }, data });
+    res.json({ table });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.delete("/api/floor-plan/:id", requireAuth, async (req, res) => {
+  try {
+    const id = positiveId(req.params.id);
+    if (!id) {
+      return res.status(400).json({ error: "Invalid table id." });
+    }
+
+    const existing = await prisma.floorTable.findFirst({
+      where: { id, barId: req.session.barId },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: "Table not found." });
+    }
+
+    await prisma.floorTable.delete({ where: { id } });
+    res.json({ message: "Table deleted." });
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+app.use("/api", (req, res) => {
+  res.status(404).json({ error: "API endpoint not found." });
+});
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+
+  if (error.type === "entity.parse.failed") {
+    return res.status(400).json({ error: "Request body contains invalid JSON." });
+  }
+
+  if (error.type === "entity.too.large") {
+    return res.status(413).json({ error: "Request body is too large." });
+  }
+
+  console.error(error);
+  return res.status(500).json({ error: "Something went wrong on the server." });
+});
+
+app.locals.close = async () => {
+  await new Promise((resolve, reject) => {
+    sessionStore.db.close((error) => (error ? reject(error) : resolve()));
+  });
+  await prisma.$disconnect();
+};
+
 // SERVER
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT || 3000);
+
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  throw new Error("PORT must be an integer between 1 and 65535.");
+}
 
 if (require.main === module) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`BARMAN API running on port ${PORT}`);
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`BARMAN API shutting down (${signal}).`);
+
+    server.close((serverError) => {
+      if (serverError) {
+        console.error(serverError);
+        process.exitCode = 1;
+      }
+
+      app.locals.close().catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+      });
+    });
+  };
+
+  process.once("SIGINT", () => shutdown("SIGINT"));
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 module.exports = app;
