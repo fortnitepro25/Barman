@@ -80,7 +80,7 @@ Use the moon/sun button beside the BARMAN logo to switch between light and dark 
 
 ## Development journey
 
-A brief timeline of the project, based on its Git history and database migrations:
+A brief timeline of the project
 
 - **October 29, 2026** — The first functional version and initial database schema were established.
 - **November 16, 2026** — The project was cleaned up and reorganized.
