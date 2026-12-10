@@ -1,13 +1,26 @@
-import { Bell, CircleUserRound, LogOut } from 'lucide-react'
+import { Bell, CircleUserRound, LogOut, Moon, Sun } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
-export default function TopBar({ user, onLogout, logoutPending, logoutError }) {
+export default function TopBar({ user, theme, onToggleTheme, onLogout, logoutPending, logoutError }) {
   return (
     <header className="topbar">
-      <Link className="brand" to="/dashboard">
-        <span className="brand-mark">B</span>
-        <span>BARMAN<span className="brand-period">.</span></span>
-      </Link>
+      <div className="topbar-brand-group">
+        <Link className="brand" to="/dashboard">
+          <span className="brand-mark">B</span>
+          <span>BARMAN<span className="brand-period">.</span></span>
+        </Link>
+
+        <button
+          className="theme-toggle icon-button"
+          type="button"
+          onClick={onToggleTheme}
+          aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+          aria-pressed={theme === 'dark'}
+          title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+        >
+          {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
+        </button>
+      </div>
 
       <div className="topbar-center">
         <span className="online-indicator" />

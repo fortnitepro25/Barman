@@ -22,10 +22,22 @@ import FloorPlan from './pages/management/FloorPlan'
 import SettingsPage from './pages/management/Settings'
 import PublicPreview from './pages/public/Home'
 
+const THEME_STORAGE_KEY = 'barman-theme'
+
+function getSavedTheme() {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light'
+  } catch (error) {
+    console.error('Unable to read the saved theme preference.', error)
+    return 'light'
+  }
+}
+
 function AppShell() {
   const location = useLocation()
   const navigate = useNavigate()
 
+  const [theme, setTheme] = useState(getSavedTheme)
   const [reservations, setReservations] = useState(initialReservations)
   const [menu, setMenu] = useState(initialMenu)
   const [events, setEvents] = useState(initialEvents)
@@ -37,6 +49,16 @@ function AppShell() {
   const [authError, setAuthError] = useState('')
   const [logoutError, setLogoutError] = useState('')
   const [logoutPending, setLogoutPending] = useState(false)
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme)
+    } catch (error) {
+      console.error('Unable to save the theme preference.', error)
+    }
+  }, [theme])
 
   const path = location.pathname
 
@@ -176,6 +198,8 @@ function AppShell() {
     <div className="app-shell">
       <TopBar
         user={user}
+        theme={theme}
+        onToggleTheme={() => setTheme((currentTheme) => currentTheme === 'light' ? 'dark' : 'light')}
         onLogout={signOut}
         logoutPending={logoutPending}
         logoutError={logoutError}
